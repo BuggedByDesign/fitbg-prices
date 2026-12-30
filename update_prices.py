@@ -91,15 +91,19 @@ def download():
 day,data=download()
 z=zipfile.ZipFile(io.BytesIO(data))
 out={};found=set()
+csv.field_size_limit(10**7)
 for info in z.infolist():
     f=info.filename
     if not info.flag_bits & 0x800:
         try: f=f.encode('cp437').decode('utf-8')
         except UnicodeError: pass
-    chain='Lidl' if 'Лидл' in f else 'Billa' if 'Билла' in f else 'Kaufland' if 'Кауфланд_България' in f else None
-    if not chain: continue
+    if not f.lower().endswith('.csv'): continue
+    base=f.rsplit('/',1)[-1][:-4]
+    chain=('Lidl' if 'Лидл' in base else 'Billa' if 'Билла' in base else 'Kaufland' if 'Кауфланд_България' in base
+           else re.sub(r'_+\d+$','',base).split('__')[0].replace('_',' ').strip(' "'))
     found.add(chain)
-    for r in list(csv.reader(io.TextIOWrapper(z.open(info),encoding='utf-8-sig')))[1:]:
+    for r in list(csv.reader(io.TextIOWrapper(z.open(info),encoding='utf-8-sig',errors='replace')))[1:]:
+        if len(r)!=7: continue
         town,store,name,code,cat,reg,promo=r
         low=name.lower()
         if re.search(r'пюре|бебе|bebelan|hipp|гулаш|около|\bок\.|\d ?м\+|тенекия|/ ?\d+ ?кг',low): continue
@@ -115,9 +119,16 @@ for info in z.infolist():
                 except: continue
                 if not g or g<80 or g>2500 or p<=0: continue
                 k=(town,chain,food); kg=p/g*1000
-                if k not in out or kg<out[k][0]: out[k]=(round(kg,2),name,p)
+                if k not in out or kg<out[k][0]: out[k]=(round(kg,2),name[:45],p)
 json.dump([[*k,*v] for k,v in out.items()],open('/tmp/out.json','w'),ensure_ascii=False)
 
+
+# Махаме подозрително ниски цени (грешка в грамажа или в съвпадението)
+import statistics
+groups={}
+for (t,c,food),v in out.items(): groups.setdefault((t,food),[]).append(v[0])
+med={k:statistics.median(v) for k,v in groups.items() if len(v)>=3}
+out={k:v for k,v in out.items() if v[0]>=0.35*med.get((k[0],k[2]),0)}
 
 P={n:{} for n in T.values()}
 for (t,c,food),v in out.items():
@@ -127,7 +138,7 @@ if not found: sys.exit('No chain files in the ZIP')
 # Ако някоя верига липсва днес, пазим старите ѝ цени
 if os.path.exists('prices.json'):
     old=json.load(open('prices.json',encoding='utf-8'))['prices']
-    for chain in {'Lidl','Billa','Kaufland'}-found:
+    for chain in {c for foods in old.values() for x in foods.values() for c in x}-found:
         for town,foods in old.items():
             for food,chains in foods.items():
                 if chain in chains and town in P: P[town].setdefault(food,{})[chain]=chains[chain]
